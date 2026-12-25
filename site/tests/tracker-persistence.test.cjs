@@ -28,23 +28,27 @@ async function database(t) {
   }
   return db;
 }
-async function seed(db, payload, user='owner') {
-  await db.prepare('INSERT INTO tracker_data (user_id,payload,revision) VALUES (?,?,154)')
-    .bind(user, JSON.stringify(payload)).run();
+function rehearsalSnapshot() {
+  const backup = process.env.TRACKER_REHEARSAL_BACKUP;
+  return backup ? JSON.parse(fs.readFileSync(backup, 'utf8')) : {data: fixture, revision:154};
+}
+
+async function seed(db, payload, user='owner', revision=154) {
+  await db.prepare('INSERT INTO tracker_data (user_id,payload,revision) VALUES (?,?,?)')
+    .bind(user, JSON.stringify(payload), revision).run();
 }
 
 test('backfill preserves IDs, metadata, attempts, sessions and frozen recovery row', async t => {
   const {initializeTracker, readTracker} = await import('../lib/tracker-store.mjs');
   const db = await database(t);
-  const backup = process.env.TRACKER_REHEARSAL_BACKUP;
-  const data = backup ? JSON.parse(fs.readFileSync(backup, 'utf8')).data : fixture;
-  await seed(db, data);
+  const {data, revision} = rehearsalSnapshot();
+  await seed(db, data, 'owner', revision);
   const [first, retried] = await Promise.all([initializeTracker(db,'owner'),initializeTracker(db,'owner')]);
   assert.deepEqual(first.data, data);
   assert.deepEqual(retried, first);
   assert.equal(await readTracker(db, 'another-user'), null);
   assert.deepEqual(await db.prepare('SELECT payload,revision FROM tracker_data WHERE user_id=?').bind('owner').first(),
-    {payload:JSON.stringify(data),revision:154});
+    {payload:JSON.stringify(data),revision});
   await assert.rejects(db.prepare('UPDATE tracker_data SET revision=155 WHERE user_id=?').bind('owner').run(), /Tracker has migrated/);
   assert.equal((await db.prepare('SELECT count(*) AS total FROM tracker_attempts WHERE user_id=?').bind('owner').first()).total,
     data.attempts.length);
@@ -201,13 +205,18 @@ test('built Worker serves the tracker and enforces account boundaries over HTTP'
 test('post-cutover export can be restored as legacy data in a separate account', async t => {
   const {initializeTracker, readTracker, commitOperation} = await import('../lib/tracker-store.mjs');
   const db=await database(t);
-  await seed(db,fixture);
+  const {data, revision}=rehearsalSnapshot();
+  const questionId=data.problems[0]?.id;
+  assert.ok(questionId, 'Recovery rehearsal needs a saved question');
+  await seed(db,data,'owner',revision);
   await initializeTracker(db,'owner');
-  await commitOperation(db,'owner',op('new-save',appendAttempt('post-cutover')));
+  const newAttempt=appendAttempt('release-rehearsal-post-cutover',questionId);
+  await commitOperation(db,'owner',op('new-save',newAttempt));
   const current=(await readTracker(db,'owner')).data;
-  await seed(db,current,'restore-rehearsal');
+  assert.deepEqual(current,{...data,zetamac:data.zetamac??[],attempts:[...data.attempts,newAttempt.after]});
+  await seed(db,current,'restore-rehearsal',revision+1);
   const restored=await initializeTracker(db,'restore-rehearsal');
   assert.deepEqual(restored.data,current);
-  await commitOperation(db,'restore-rehearsal',op('new-save',appendAttempt('isolated')));
+  await commitOperation(db,'restore-rehearsal',op('new-save',appendAttempt('isolated',questionId)));
   assert.deepEqual((await readTracker(db,'owner')).data,current);
 });
