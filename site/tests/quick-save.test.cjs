@@ -7,17 +7,17 @@ const vm = require('node:vm')
 const source = fs.readFileSync(path.join(__dirname, '../public/app.js'), 'utf8')
 const setup = source.slice(source.indexOf('function normalizeQuestionTitle('), source.indexOf('const draftKey='))
 
-function capture({slug, title, text}) {
+function capture({slug, title, text, sourceUrl, heading = 'Questions'}) {
   const bookmark = {}
   const tracker = new URL('https://tracker.example/')
   vm.runInNewContext(setup, {location: tracker, $: () => bookmark})
   let opened
   vm.runInNewContext(decodeURIComponent(bookmark.href.slice('javascript:'.length)), {
     URL,
-    location: new URL('https://www.quantguide.io/questions/' + slug),
+    location: new URL(sourceUrl ?? 'https://www.quantguide.io/questions/' + slug),
     document: {
       title,
-      querySelectorAll: () => [{innerText: 'Questions'}],
+      querySelectorAll: () => [{innerText: heading}],
       body: {innerText: text},
     },
     window: {open: url => { opened = new URL(url) }},
@@ -76,4 +76,17 @@ test('rejects a mismatched title from an older bookmark and a saved attempt', ()
     vm.runInNewContext("quickSaveTitle('https://www.quantguide.io/questions/bridge-crossing', 'Animal Farm', 'Animal Farm')", context),
     'Bridge Crossing',
   )
+})
+
+test('captures QuantProf heading, source URL and level', () => {
+  const sourceUrl = 'https://quantprof.org/problems/Fixture_ID'
+  const result = capture({
+    sourceUrl,
+    heading: 'Example Problem',
+    title: 'QuantProf',
+    text: 'Example Problem\nLvl 7/10\nProblem text',
+  })
+  assert.equal(result.url, sourceUrl)
+  assert.equal(result.title, 'Example Problem')
+  assert.equal(result.level, '7')
 })
