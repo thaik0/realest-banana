@@ -97,7 +97,80 @@ document.addEventListener('keydown', event => {
 })
 $('#attemptForm').addEventListener('submit',async e=>{e.preventDefault();let submit=$('#attemptForm button[type=submit]');if(submit.disabled)return;submit.disabled=true;let url;try{url=canonical($('#url').value)}catch(err){submit.disabled=false;alert(err.message);return}let id=$('#attempt-id').value,a=data.attempts.find(x=>x.id===id),p=findProblem(url);if(a&&a.problemId!==p?.id){submit.disabled=false;alert('The problem URL cannot be changed while editing an attempt.');return}if(!p){p={id:uid(),source:'quantguide',url};data.problems.push(p)}Object.assign(p,{title:$('#title').value.trim(),category:$('#category').value,difficulty:$('#difficulty').value,tags:[...new Set($('#tags').value.split(',').map(s=>s.trim()).filter(Boolean))],companies:[...new Set($('#companies').value.split(',').map(s=>s.trim()).filter(Boolean))],techniques:[...new Set($('#techniques').value.split(',').map(s=>s.trim()).filter(Boolean))]});if(!p.title){submit.disabled=false;alert('Please enter a title.');return}let result=$('input[name="result"]:checked').value,note=$('#note').value.trim(),recognition=$('#recognition').value;if(a)Object.assign(a,{result,note,recognition});else data.attempts.push({id:uid(),problemId:p.id,date:new Date().toISOString(),result,note,recognition});let synced=await save();submit.disabled=false;$('#formDialog').close();if(!quickSaveWindow||!synced)render();if(!synced){alert('This attempt is saved in this browser but could not be synced to your account. Keep this window open and do not clear site data.');return}if(quickSaveWindow){quickSaveWindow=false;try{if(window.opener)window.opener.focus()}catch{}window.close();let notice=document.createElement('div');notice.className='save-notice';notice.innerHTML='Attempt saved. You can close this tab and return to QuantGuide. <button type="button" aria-label="Dismiss">×</button>';notice.querySelector('button').onclick=()=>notice.remove();document.body.appendChild(notice)}});
 $('#url').addEventListener('change',()=>{try{let existing=findProblem($('#url').value);if(existing&&!$('#attempt-id').value){$('#title').value=existing.title;$('#category').value=existing.category||'';$('#difficulty').value=existing.difficulty||'';$('#companies').value=listText(existing.companies);$('#tags').value=listText(existing.tags);$('#techniques').value=listText(existing.techniques);techniqueSuggestions();companySuggestions();tagSuggestions()}}catch{}if(!$('#title').value)$('#title').value=slugTitle($('#url').value)});$$('.nav').forEach(b=>b.onclick=()=>view(b.dataset.view));$$('[data-go]').forEach(b=>b.onclick=()=>view(b.dataset.go));$('#addTop').onclick=$('#addLibrary').onclick=()=>openForm();$('#setupOpen').onclick=()=>$('#setupDialog').showModal();$('#reviewButton').onclick=$('#reshuffle').onclick=chooseReview;$$('[data-close]').forEach(b=>b.onclick=()=>b.closest('dialog').close());['#search','#filter-category','#filter-difficulty','#filter-tag','#filter-technique','#filter-company'].forEach(s=>$(s).addEventListener('input',renderLibrary));document.addEventListener('click',e=>{let b=e.target.closest('button');if(!b)return;if(b.dataset.day){selectedDay=b.dataset.day;renderHeat()}if(b.dataset.log)openForm(problem(b.dataset.log));if(b.dataset.history)showAttemptHistory(b.dataset.history);if(b.dataset.removeProblem){let p=problem(b.dataset.removeProblem);if(p&&confirm(`Remove “${p.title}” and all ${attempts(p).length} of its attempts? This cannot be undone.`)){data.problems=data.problems.filter(x=>x.id!==p.id);data.attempts=data.attempts.filter(x=>x.problemId!==p.id);reviewIds=reviewIds.filter(id=>id!==p.id);save();render()}}if(b.dataset.edit){let a=data.attempts.find(x=>x.id===b.dataset.edit);$('#historyDialog').close();openForm(problem(a.problemId),a)}if(b.dataset.delete){let a=data.attempts.find(x=>x.id===b.dataset.delete);if(confirm('Delete this attempt?')){data.attempts=data.attempts.filter(x=>x.id!==a.id);save();$('#historyDialog').close();render();showAttemptHistory(a.problemId)}}});
-const base=location.origin+location.pathname;const bookmarkCode=`javascript:(function(){if(!/(^|\\.)quantguide\\.io$/.test(location.hostname)||!/^\\/questions\\/[^/]+/.test(location.pathname)){alert('Open a QuantGuide question first.');return}var t=(document.querySelector('h1')||{}).innerText||document.title.replace(/\\s*[-|]\\s*QuantGuide.*$/i,'');var text=document.body.innerText.split('\\n').map(function(x){return x.trim()}).filter(Boolean);var cats=['Probability','Statistics','Brainteasers','Pure Math','Finance'];var slug=decodeURIComponent(location.pathname.split('/').filter(Boolean).pop()).replace(/[-_]/g,' ');var norm=function(x){return x.toLowerCase().replace(/[^a-z0-9]+/g,' ').trim()};var titleIndex=text.findIndex(function(x){return norm(x)===norm(slug)});if(titleIndex<0){titleIndex=text.findIndex(function(x){return norm(x)===norm(t)})}var near=titleIndex>=0?text.slice(titleIndex,titleIndex+12):[];var cat=near.find(function(x){return cats.indexOf(x)>=0})||'';var diff=near.find(function(x){return ['Easy','Medium','Hard'].indexOf(x)>=0})||'';var u=new URL(${JSON.stringify(base)});u.searchParams.set('url',location.href);u.searchParams.set('title',t);u.searchParams.set('category',cat);u.searchParams.set('difficulty',diff);window.open(u.toString(),'_blank','noopener');})();`;$('#bookmarklet').href=bookmarkCode;const draftKey='quick-save-draft'
+function normalizeQuestionTitle(value){
+  return value.toLowerCase().replace(/['’]/g,'').replace(/[^\p{L}\p{N}]+/gu,' ').trim()
+}
+function quickSaveTitle(url,capturedTitle,savedTitle){
+  const fallback=slugTitle(url)
+  const key=normalizeQuestionTitle(fallback)
+  return [capturedTitle,savedTitle].map(value=>value?.trim()).find(value=>value&&normalizeQuestionTitle(value)===key)
+    || fallback || savedTitle || ''
+}
+function saveQuantGuideQuestion(base,normalize){
+  const path=location.pathname.match(/^\/questions\/([^/]+)\/?$/i)
+  if(!/(^|\.)quantguide\.io$/i.test(location.hostname)||!path){
+    alert('Open a QuantGuide question first.')
+    return
+  }
+
+  let slug=path[1]
+  try{slug=decodeURIComponent(slug)}catch{}
+  const key=normalize(slug)
+  const pageTitle=document.title.match(/^(.+?)\s*[-–—|]\s*Quant\s*Guide\s*$/i)?.[1].trim()
+  const headings=Array.from(document.querySelectorAll('h1, h2, [role="heading"]'),element=>element.innerText.trim())
+  const bodyLines=document.body.innerText.split('\n')
+  const title=[pageTitle,...headings,...bodyLines].find(value=>value&&normalize(value)===key)?.trim()||''
+  const categories=new Map([
+    ['probability','Probability'],['statistics','Statistics'],['brainteaser','Brainteasers'],
+    ['brainteasers','Brainteasers'],['brain teaser','Brainteasers'],['brain teasers','Brainteasers'],
+    ['pure math','Pure Math'],['finance','Finance']
+  ])
+  const difficulties=new Map([['easy','Easy'],['medium','Medium'],['hard','Hard']])
+  const labels=/^(?:(?:topic|category|difficulty) )?(brain teasers?|brainteasers?|pure math|probability|statistics|finance|easy|medium|hard)(?= |$)/
+  const lines=bodyLines.map(normalize).filter(Boolean)
+  let category='',difficulty=''
+  for(const [index,line] of lines.entries()){
+    if(!key||(line!==key&&!line.startsWith(key+' ')))continue
+
+    let foundCategory='',foundDifficulty=''
+    const tail=line.slice(key.length).trim()
+    const metadata=[tail,...lines.slice(index+1,index+4)].filter(Boolean)
+    for(let row of metadata){
+      const rowLabels=[]
+      while(row){
+        const match=row.match(labels)
+        if(!match)break
+        rowLabels.push(match[1])
+        row=row.slice(match[0].length).trim()
+      }
+      if(row||!rowLabels.length)break
+      for(const label of rowLabels){
+        foundCategory ||= categories.get(label)||''
+        foundDifficulty ||= difficulties.get(label)||''
+      }
+      if(foundCategory&&foundDifficulty)break
+    }
+    if(foundCategory&&foundDifficulty){
+      category=foundCategory
+      difficulty=foundDifficulty
+      break
+    }
+    if(!category&&!difficulty){
+      category=foundCategory
+      difficulty=foundDifficulty
+    }
+  }
+
+  const url=new URL(base)
+  url.searchParams.set('url',location.href)
+  url.searchParams.set('title',title)
+  url.searchParams.set('category',category)
+  url.searchParams.set('difficulty',difficulty)
+  window.open(url.toString(),'_blank','noopener')
+}
+const base=location.origin+location.pathname
+$('#bookmarklet').href='javascript:'+encodeURIComponent(`(${saveQuantGuideQuestion.toString()})(${JSON.stringify(base)},${normalizeQuestionTitle.toString()})`)
+const draftKey='quick-save-draft'
 const fields=['url','title','category','difficulty','tags','techniques','companies','recognition','note']
 const dialog=$('#formDialog')
 function rememberDraft(){
@@ -120,7 +193,7 @@ dialog.addEventListener('close',()=>{
   render()
 })
 let params=new URLSearchParams(location.search)
-if(params.has('url')){let existing=findProblem(params.get('url'));openForm({...existing,url:params.get('url'),title:existing?.title||slugTitle(params.get('url'))||params.get('title'),category:existing?.category||params.get('category'),difficulty:existing?.difficulty||params.get('difficulty')});window.history.replaceState({quickSave:true},'',location.pathname)
+if(params.has('url')){let existing=findProblem(params.get('url'));openForm({...existing,url:params.get('url'),title:quickSaveTitle(params.get('url'),params.get('title'),existing?.title),category:params.get('category')||existing?.category,difficulty:params.get('difficulty')||existing?.difficulty});window.history.replaceState({quickSave:true},'',location.pathname)
 rememberDraft()
 }else if(window.history.state?.quickSave){
   let draft

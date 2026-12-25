@@ -1,0 +1,79 @@
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const test = require('node:test')
+const vm = require('node:vm')
+
+const source = fs.readFileSync(path.join(__dirname, '../public/app.js'), 'utf8')
+const setup = source.slice(source.indexOf('function normalizeQuestionTitle('), source.indexOf('const draftKey='))
+
+function capture({slug, title, text}) {
+  const bookmark = {}
+  const tracker = new URL('https://tracker.example/')
+  vm.runInNewContext(setup, {location: tracker, $: () => bookmark})
+  let opened
+  vm.runInNewContext(decodeURIComponent(bookmark.href.slice('javascript:'.length)), {
+    URL,
+    location: new URL('https://www.quantguide.io/questions/' + slug),
+    document: {
+      title,
+      querySelectorAll: () => [{innerText: 'Questions'}],
+      body: {innerText: text},
+    },
+    window: {open: url => { opened = new URL(url) }},
+  })
+  return Object.fromEntries(opened.searchParams)
+}
+
+test('captures a brainteaser title and stacked difficulty and topic', () => {
+  const result = capture({
+    slug: 'repeated-flipper',
+    title: 'Repeated Flipper - QuantGuide',
+    text: 'Questions\nDifficulty\nHard\nRepeated Flipper\nMedium\nBrainteasers\nQuestion text',
+  })
+  assert.equal(result.title, 'Repeated Flipper')
+  assert.equal(result.category, 'Brainteasers')
+  assert.equal(result.difficulty, 'Medium')
+})
+
+test('preserves punctuation and reads inline labels', () => {
+  const result = capture({
+    slug: 'rubiks-cube-stickers',
+    title: "Rubik’s Cube Stickers | QuantGuide",
+    text: 'Questions\nRubik’s Cube Stickers · Topic: Brain Teaser · Difficulty: EASY\nQuestion text',
+  })
+  assert.equal(result.title, 'Rubik’s Cube Stickers')
+  assert.equal(result.category, 'Brainteasers')
+  assert.equal(result.difficulty, 'Easy')
+})
+
+test('does not use difficulty from a later section', () => {
+  const result = capture({
+    slug: 'private-documents',
+    title: 'Private Documents - QuantGuide',
+    text: 'Private Documents\nBrainteasers\nQuestion text\nRelated questions\nHard',
+  })
+  assert.equal(result.category, 'Brainteasers')
+  assert.equal(result.difficulty, '')
+})
+
+test('uses Bridge Crossing metadata when the tab still says Animal Farm', () => {
+  const result = capture({
+    slug: 'bridge-crossing',
+    title: 'Animal Farm - QuantGuide',
+    text: 'Animal Farm\nHard\nProbability\nBridge Crossing\nEasy\nBrainteasers',
+  })
+  assert.equal(result.title, 'Bridge Crossing')
+  assert.equal(result.category, 'Brainteasers')
+  assert.equal(result.difficulty, 'Easy')
+})
+
+test('rejects a mismatched title from an older bookmark and a saved attempt', () => {
+  const slugTitle = source.slice(source.indexOf('const slugTitle='), source.indexOf('\n', source.indexOf('const slugTitle=')))
+  const context = {URL, location: new URL('https://tracker.example/'), $: () => ({})}
+  vm.runInNewContext(slugTitle + '\n' + setup, context)
+  assert.equal(
+    vm.runInNewContext("quickSaveTitle('https://www.quantguide.io/questions/bridge-crossing', 'Animal Farm', 'Animal Farm')", context),
+    'Bridge Crossing',
+  )
+})
