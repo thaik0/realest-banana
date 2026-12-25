@@ -1,6 +1,6 @@
 # Quant Prep Tracker Phase 0
 
-Migration gate: **open**. The owner account backup passed a local restore. Browser-only records and one historical attempt still need reconciliation.
+Phase 0 is complete for starting local migration implementation. The verified account snapshot is authoritative for the baseline. The owner accepted the possibility of losing older records that never synced, and deferred iPad and other historical browser recovery. The historical-only attempt remains in the private archive. Production cutover still requires a fresh verified account export and cutover authorization.
 
 ## Source
 
@@ -36,9 +36,9 @@ git diff --check
 
 The test runner executes Zetamac and the Site suites from their required working directories. Eight tests passed, covering Zetamac logging/deduplication, technique/subtopic behavior, five QuantGuide Quick Save cases, and a synthetic QuantProf title/level capture. Real QuantProf page, iPad, cross-device, hosted build, and browser end-to-end checks remain pending.
 
-## Before migration
+## Optional recovery and production cutover prerequisites
 
-1. Capture browser exports from each relevant device and profile before refreshing existing Quick Save tabs, reconnecting the extension, or clearing any site data. For Chrome desktop, the API response page shares the tracker origin and avoids booting the tracker app. If a tracked browser never opened the production origin or previously used a different tracker origin, inspect the origin actually used as well.
+1. If the owner later requests historical recovery, capture browser exports from each relevant device and profile before refreshing existing Quick Save tabs, reconnecting the extension, or clearing any site data. For Chrome desktop, the API response page shares the tracker origin and avoids booting the tracker app. If a tracked browser never opened the production origin or previously used a different tracker origin, inspect the origin actually used as well.
 2. For each origin/profile, preserve the exact local values of `quant-tracker-v1`, `quant-tracker-unsynced`, `quant-tracker-zetamac-v1` and each `quant-tracker-recovery-*` key. Preserve `quick-save-draft` from session storage in any open Quick Save tab. Use the existing browser backup button if already visible, or inspect storage on the device directly. On Chrome with the Zetamac extension, also export its local `sessions` array from the extension context. Record device/profile, origin and export time with each file. Keep files in private local storage. The browser automation's read-only page scope could not read localStorage.
-3. Compare the exports against a fresh authenticated account GET by collection and stable ID. Report browser-only IDs, equal IDs with differing values, canonical source URL collisions and dangling references. Treat pending deletions and edits as conflicts requiring owner review. Ask the owner to review the historical-only attempt before considering a recovery import.
+3. For any later recovery, compare the exports against a fresh authenticated account GET by collection and stable ID. Report browser-only IDs, equal IDs with differing values, canonical source URL collisions and dangling references. Treat pending deletions and edits as conflicts requiring owner review. Review the historical-only attempt with the owner before any later recovery import.
 4. Before any production cutover, capture a fresh authoritative revision, hash it, rerun the validator and rehearse the normalized backfill against a separate local database. Preserve IDs and reference integrity and verify field parity, account isolation and retry behavior. Confirm the deployment target and legacy JSON rollback snapshot. Plan how writes recorded after cutover would be preserved in a rollback. Obtain owner authorization for the production cutover.
