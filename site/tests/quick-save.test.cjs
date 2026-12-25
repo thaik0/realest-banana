@@ -90,3 +90,33 @@ test('captures QuantProf heading, source URL and level', () => {
   assert.equal(result.title, 'Example Problem')
   assert.equal(result.level, '7')
 })
+
+test('sends only deliberate selected text in a fragment and strips source query and hash', () => {
+  const bookmark = {};
+  vm.runInNewContext(setup, {location:new URL('https://tracker.example/'), $:()=>bookmark});
+  const location = new URL('https://www.quantguide.io/questions/example?session=private#top');
+  const document = {title:'Example - QuantGuide', querySelectorAll:()=>[], body:{innerText:'Example\nEasy\nProbability'}};
+  const fragment = {querySelector:()=>null};
+  const selection = {
+    rangeCount:1, toString:()=> 'Let x = ∑ᵢ aᵢ.\nFind x.',
+    getRangeAt:()=>({cloneContents:()=>fragment}),
+  };
+  let opened;
+  const window = {getSelection:()=>selection, open:url=>{opened=new URL(url)}};
+  const run=()=>vm.runInNewContext(decodeURIComponent(bookmark.href.slice('javascript:'.length)),
+    {URL,location,document,window});
+  run();
+  assert.equal(opened.searchParams.get('url'),'https://www.quantguide.io/questions/example');
+  assert.ok(!opened.search.includes('Find'));
+  assert.equal(decodeURIComponent(opened.hash.slice('#selection='.length)),selection.toString());
+  selection.toString=()=> 'Question\nSolution: details';
+  run();
+  assert.equal(opened.hash,'');
+  selection.toString=()=> 'x'.repeat(3600);
+  run();
+  assert.equal(opened.hash,'');
+  selection.toString=()=> 'Question plus excluded controls';
+  fragment.querySelector=()=>({});
+  run();
+  assert.equal(opened.hash,'');
+});

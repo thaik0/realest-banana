@@ -1,72 +1,154 @@
-function accountContainsPendingData(local, account) {
-  if (!local || !account) return false;
-  const correctedTitles = new Map([
-    ['https://www.quantguide.io/questions/up-or-down', ['Animal Farm', 'Up or Down']],
-    ['https://www.quantguide.io/questions/three-repeat', ['Option Dice II', 'Three Repeat I']],
-  ]);
-  const serialized = value => JSON.stringify(value, (_, item) =>
-    item && typeof item === 'object' && !Array.isArray(item)
-      ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]]))
-      : item
-  );
-  const recordLists = ['problems', 'attempts', 'zetamac'];
-  return Object.entries(local).every(([key, value]) => {
-    if (!recordLists.includes(key)) return serialized(value) === serialized(account[key]);
-    if (!Array.isArray(value)) return false;
-    const accountRecords = new Map((account[key] || []).map(record => [record.id, record]));
-    return value.every(record => {
-      const saved = accountRecords.get(record.id);
-      if (!saved) return false;
-      const titles = key === 'problems' && correctedTitles.get(record.url);
-      const comparable = titles && record.title === titles[0] && saved.title === titles[1]
-        ? {...record, title: saved.title}
-        : record;
-      return serialized(comparable) === serialized(saved);
-    });
-  });
+import {applyChanges, changesBetween, mergeImport, validateTracker} from '/tracker-model.js';
+
+const account = document.querySelector('meta[name=tracker-account]').content;
+const prefix = 'tracker-v2:' + account + ':';
+const cacheKey = prefix + 'cache';
+const pendingPrefix = prefix + 'pending:';
+const endpoint = '/api/tracker/operations';
+const legacyKey = 'quant-tracker-v1';
+let baseline;
+let activeFlush;
+let notice;
+let lastTime = 0;
+
+function pending() {
+  return Object.keys(localStorage).filter(key => key.startsWith(pendingPrefix)).sort()
+    .map(key => ({key, operation: JSON.parse(localStorage.getItem(key))}))
+    .filter(entry => entry.operation);
 }
 
-(async()=>{
- const key='quant-tracker-v1';
- const banner=(message)=>{let n=document.createElement('div');n.style.cssText='position:fixed;z-index:9999;top:0;left:0;right:0;background:#832d31;color:white;padding:14px;text-align:center';n.textContent=message;document.body.appendChild(n);return n};
+function download(data, name) {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], {type: 'application/json'}));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 
- const pendingKey='quant-tracker-unsynced';
- const localSnapshot=localStorage.getItem(key);
- let local;try{local=JSON.parse(localSnapshot)}catch{};
- const showPending=(message)=>{
-  const notice=banner(message+' ');
-  const button=document.createElement('button');
-  button.textContent='Download browser backup';
-  button.onclick=()=>{
-   const snapshot=localStorage.getItem(key);
-   if(!snapshot)return;
-   const href=URL.createObjectURL(new Blob([snapshot],{type:'application/json'}));
-   const link=document.createElement('a');
-   link.href=href;
-   link.download='quantguide-browser-backup.json';
-   link.click();
-   setTimeout(()=>URL.revokeObjectURL(href),1000);
+function show(message, {retry = false, discard = false, recovery = true} = {}) {
+  notice?.remove();
+  notice = document.createElement('div');
+  notice.style.cssText = 'position:fixed;z-index:9999;bottom:0;left:0;right:0;background:#832d31;color:white;padding:12px;text-align:center';
+  notice.setAttribute('role', 'status');
+  notice.textContent = message + ' ';
+  const add = (label, action) => {
+    const button = document.createElement('button');
+    button.textContent = label;
+    button.onclick = action;
+    notice.append(button, ' ');
   };
-  notice.appendChild(button);
- };
- try {
-  const response=await fetch('/api/tracker',{cache:'no-store'});if(!response.ok)throw Error('Account storage unavailable');
-  let remote=await response.json(), revision=remote.revision;
-  let pending=localStorage.getItem(pendingKey)==='1';
-  if(pending && localStorage.getItem(key)===localSnapshot && accountContainsPendingData(local,remote.data)){
-   try{
-    localStorage.setItem('quant-tracker-recovery-'+crypto.randomUUID(),localSnapshot);
-    localStorage.setItem(key,JSON.stringify(remote.data));
-    localStorage.removeItem(pendingKey);
-    pending=false;
-   }catch{}
-  }
-  const initial=(pending&&local)||remote.data||local||{problems:[],attempts:[]};
-  if(pending)showPending('This browser has pending changes. Download a backup before clearing any site data.');
+  if (retry) add('Retry sync', flush);
+  if (recovery && account) add('Download recovery backup', () => download({
+    data: window.trackerSnapshot?.() ?? baseline,
+    pending: account ? pending().map(entry => entry.operation) : [],
+    legacy: localStorage.getItem(legacyKey),
+  }, 'tracker-recovery.json'));
+  if (discard) add('Discard conflicting operation', () => {
+    const key = discard;
+    if (!confirm('Discard this operation from the sync queue? Download a recovery backup first if you want to keep its changes.')) return;
+    localStorage.removeItem(key);
+    location.reload();
+  });
+  document.body.appendChild(notice);
+}
 
-  if(!remote.data){try{initial.zetamac=JSON.parse(localStorage.getItem('quant-tracker-zetamac-v1'))||[]}catch{initial.zetamac=[]}}window.trackerInitial=initial;let queue=Promise.resolve(),blocked=pending;
-  window.syncTracker=(value)=>{let snapshot=JSON.stringify(value);queue=queue.then(async()=>{if(blocked)return false;try{let res=await fetch('/api/tracker',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({data:JSON.parse(snapshot),revision})});if(!res.ok){blocked=true;showPending('Account sync failed. Your changes are saved in this browser.');return false}revision=(await res.json()).revision;if(localStorage.getItem(key)===snapshot)localStorage.removeItem('quant-tracker-unsynced');return true}catch{blocked=true;showPending('Account sync failed. Your changes are saved in this browser.');return false}});return queue};
-  if(!remote.data && ((local && ((local.problems||[]).length || (local.attempts||[]).length)) || (initial.zetamac||[]).length)) await window.syncTracker(initial);
-  let script=document.createElement('script');script.src='/app.js';document.body.appendChild(script);
- }catch(e){banner('Could not connect to account storage. Your saved browser data was not changed.');}
-})();
+async function request(body) {
+  const response = await fetch(endpoint, {
+    cache: 'no-store',
+    signal: AbortSignal.timeout(12000),
+    headers: {'Content-Type': 'application/json', 'X-Tracker-Account': account},
+    ...(body ? {method: 'POST', body: JSON.stringify(body)} : {}),
+  });
+  const result = await response.json();
+  if (!response.ok) throw Object.assign(Error(result.error || 'Sync failed'), {status: response.status});
+  return result;
+}
+
+async function sendPending() {
+  for (const {key, operation} of pending()) {
+    try {
+      const {data, committed} = await request(operation);
+      if (!committed) throw Error('Missing save receipt');
+      localStorage.setItem(cacheKey, JSON.stringify(validateTracker(data)));
+      localStorage.removeItem(key);
+    } catch (error) {
+      const review = [400, 409, 413].includes(error.status);
+      show(review ? error.message + ' Review the recovery backup before discarding this change.'
+        : 'Sync interrupted. Pending changes are stored in this browser.',
+      {retry: true, discard: review ? key : false});
+      return false;
+    }
+  }
+  if (pending().length) return sendPending();
+  notice?.remove();
+  return true;
+}
+
+function flush() {
+  if (!activeFlush) activeFlush = sendPending().finally(() => { activeFlush = null; });
+  return activeFlush;
+}
+
+window.trackerModel = {mergeImport, validateTracker};
+window.syncTracker = async (value, kind = 'save') => {
+  validateTracker(value);
+  const changes = changesBetween(baseline, value);
+  if (!changes.length) return true;
+  const operation = {id: crypto.randomUUID(), account, kind, changes};
+  const serialized = JSON.stringify(operation);
+  if (serialized.length > 2000000 || changes.length > 5000) throw Error('This change exceeds the sync limit.');
+  lastTime = Math.max(Date.now(), lastTime + 1);
+  localStorage.setItem(pendingPrefix + lastTime + ':' + operation.id, serialized);
+  baseline = structuredClone(value);
+  const synced = await flush();
+  return synced && !pending().some(entry => entry.operation.id === operation.id);
+};
+
+async function start() {
+  if (!account) {
+    show('Sign in to open your tracker.');
+    return;
+  }
+  let data;
+  try {
+    await flush();
+    data = (await request()).data;
+    if (!data) data = (await request({initialize: true, account})).data;
+    localStorage.setItem(cacheKey, JSON.stringify(validateTracker(data)));
+  } catch (error) {
+    if ([401, 403].includes(error.status)) {
+      show('Account changed. Reopen the tracker after signing in.', {recovery: false});
+      return;
+    }
+    data = JSON.parse(localStorage.getItem(cacheKey));
+    if (!data) {
+      show('Account storage is unavailable. Reopen the tracker when you are connected.');
+      return;
+    }
+    show('Working from the saved account copy. New changes will sync when connected.', {retry: true});
+  }
+  for (const {operation} of pending()) {
+    try {
+      data = applyChanges(data, operation.changes, {mergeNewQuestions: operation.kind !== 'import'});
+    } catch {
+      break; // Conflicting and dependent changes remain in the recovery queue.
+    }
+  }
+  baseline = structuredClone(data);
+  window.trackerInitial = data;
+  window.exportTracker = async () => {
+    const state = await request();
+    download(validateTracker(state.data), 'tracker-account-backup.json');
+  };
+  const script = document.createElement('script');
+  script.src = '/app.js';
+  document.body.appendChild(script);
+  if (!pending().length && localStorage.getItem('quant-tracker-unsynced') === '1') {
+    show('An older browser copy has unsynced changes. Download it before clearing browser storage.');
+  }
+  window.addEventListener('online', flush);
+  window.addEventListener('focus', () => { if (pending().length) flush(); });
+  setInterval(() => { if (pending().length && navigator.onLine) flush(); }, 30000);
+}
+start().catch(() => show('Browser storage could not be opened. Check your browser settings before saving.'));

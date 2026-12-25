@@ -5,6 +5,7 @@ export const dynamic = 'force-dynamic';
 export async function GET() {
   const user = await getChatGPTUser();
   if (!user) return Response.json({error:'Sign in required'}, {status:401});
+  if (!env.DB) return Response.json({error:'Account storage unavailable'}, {status:503});
   const row = await env.DB.prepare('SELECT payload, revision FROM tracker_data WHERE user_id = ?').bind(user.userId).first<{payload:string, revision:number}>();
   return Response.json(row ? {data:JSON.parse(row.payload),revision:row.revision} : {data:null,revision:0}, {headers:{'Cache-Control':'no-store'}});
 }
@@ -12,6 +13,9 @@ export async function PUT(request: Request) {
   const user = await getChatGPTUser();
   if (!user) return Response.json({error:'Sign in required'}, {status:401});
   if (request.headers.get('origin') !== new URL(request.url).origin) return Response.json({error:'Invalid origin'}, {status:403});
+  if (!env.DB) return Response.json({error:'Account storage unavailable'}, {status:503});
+  const migrated = await env.DB.prepare('SELECT 1 FROM tracker_accounts WHERE user_id=?').bind(user.userId).first();
+  if (migrated) return Response.json({error:'Reload to use the current tracker'}, {status:409});
   let body;
   try { body=await request.json() as {data:unknown,revision:number}; } catch { return Response.json({error:'Invalid JSON'}, {status:400}); }
   const data=body.data as {problems?:unknown[],attempts?:unknown[]};
