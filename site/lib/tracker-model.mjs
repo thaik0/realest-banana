@@ -1,3 +1,11 @@
+export const errorTaxonomy = Object.freeze({
+  K: 'Knowledge', R: 'Recognition', S: 'Setup', D: 'Dependence', C: 'Counting',
+  A: 'Arithmetic', B: 'Boundary / indexing', E: 'Efficiency',
+  V: 'Verbal communication', T: 'Time pressure',
+})
+
+export const assistanceOptions = ['independent', 'assisted']
+
 export const collections = ['problems', 'attempts', 'zetamac']
 export const emptyTracker = () => ({problems: [], attempts: [], zetamac: []})
 
@@ -33,7 +41,14 @@ export function validateRecord(collection, row) {
   if (!row || typeof row !== 'object' || typeof row.id !== 'string' || !idPattern.test(row.id)
       || JSON.stringify(row).length > 64000) throw Error('Invalid record or ID')
   if (collection === 'problems') {
-    sourceKey(row.url)
+    const key = sourceKey(row.url)
+    if (row.statementCapture?.method === 'quantguide-prompt-v1' &&
+        (!key.startsWith('https://www.quantguide.io/') || typeof row.statement !== 'string' ||
+         !row.statement.trim() || row.statement.length > 12000 ||
+         row.statementCapture.provenance !== 'observed-prompt' ||
+         row.statementCapture.format !== 'text-with-latex' ||
+         typeof row.statementCapture.capturedAt !== 'string' ||
+         !Number.isFinite(Date.parse(row.statementCapture.capturedAt)))) throw Error('Invalid prompt capture')
     if (typeof row.title !== 'string' || !row.title.trim()
         || ![row.level, row.source, row.category, row.difficulty, row.statement].every(optionalString)
         || ![row.tags, row.techniques, row.companies].every(stringList)) throw Error('Invalid question')
@@ -42,6 +57,15 @@ export function validateRecord(collection, row) {
       (typeof row.problemId !== 'string' || !idPattern.test(row.problemId) ||
        typeof row.date !== 'string' || !Number.isFinite(Date.parse(row.date)) ||
        !outcomes.includes(row.result) || ![row.note, row.recognition].every(optionalString))) throw Error('Invalid attempt')
+  if (collection === 'attempts' && row.diagnostics != null) {
+    const {errors, assistance, provenance} = row.diagnostics
+    if (provenance !== 'user-reported' ||
+        !(assistance === null || assistanceOptions.includes(assistance)) ||
+        !(errors === null || Array.isArray(errors) && errors.length > 0 &&
+          errors.length === new Set(errors).size && errors.every(code => Object.hasOwn(errorTaxonomy, code)))) {
+      throw Error('Invalid attempt diagnostics')
+    }
+  }
   if (collection === 'zetamac' &&
       (row.source !== 'zetamac' || row.duration !== 120 || !Number.isInteger(row.score) || row.score < 0 ||
        typeof row.timestamp !== 'string' || !Number.isFinite(Date.parse(row.timestamp)))) throw Error('Invalid Zetamac session')

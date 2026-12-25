@@ -161,6 +161,41 @@ test('built Worker serves the tracker and enforces account boundaries over HTTP'
   const result=await runtime.dispatchFetch(endpoint,{headers});
   assert.deepEqual((await result.json()).data,{problems:fixture.problems,attempts:[operation.changes[1].after],zetamac:[]});
   assert.equal((await runtime.dispatchFetch(origin+'/api/tracker',{method:'PUT',headers,body:'{}'})).status,409);
+  const mcp = (method, params, identity = headers) => runtime.dispatchFetch(origin + '/mcp', {
+    method: 'POST', headers: identity, body: JSON.stringify({jsonrpc: '2.0', id: 1, method, params}),
+  });
+  assert.equal((await mcp('tools/list', {}, {})).status, 401);
+  const discovery = await (await mcp('server/discover')).json();
+  assert.deepEqual(discovery.result.capabilities, {tools: {}});
+  const call = async (name, args, identity) => (await (await mcp('tools/call', {name, arguments: args}, identity)).json()).result;
+  const other = {...headers, 'oai-authenticated-user-id':'other'};
+  await post({initialize:true,account:'other'}, other);
+  const evidence = await call('question_evidence', {questionId:'question-1'});
+  assert.equal(JSON.parse(evidence.content[0].text).attempts.total, 1);
+  assert.equal(JSON.parse(evidence.content[0].text).statement, null);
+  const captured = {...fixture.problems[0], statement:'Fixture prompt with LaTeX',
+    statementCapture:{method:'quantguide-prompt-v1', provenance:'observed-prompt',
+      format:'text-with-latex', capturedAt:'2026-12-25T00:00:00Z'}};
+  assert.equal((await post(op('capture-1',{collection:'problems',id:captured.id,
+    before:fixture.problems[0],after:captured}))).status,200);
+  assert.equal((await call('question_evidence', {questionId:'question-1'}, other)).content[0].text, 'Question not found');
+  const storedPrompt = JSON.parse((await call('question_evidence',{questionId:captured.id})).content[0].text);
+  assert.equal(storedPrompt.statement.text, captured.statement);
+  assert.equal(storedPrompt.statement.provenance, 'observed-prompt');
+  assert.doesNotMatch((await call('practice_summary',{})).content[0].text,/Fixture prompt/);
+  assert.doesNotMatch((await call('notion_candidates',{})).content[0].text,/Fixture prompt/);
+  const edited = {...captured, statement:'Manual text', statementCapture:{
+    method:'manual-paste', provenance:'user-reported', format:'plain-text'}};
+  assert.equal((await post(op('capture-2',{collection:'problems',id:captured.id,
+    before:captured,after:edited}))).status,200);
+  const editedEvidence = JSON.parse((await call('question_evidence',{questionId:edited.id})).content[0].text);
+  assert.equal(editedEvidence.statement, null);
+
+
+  assert.equal((await call('practice_summary', {userId:'local-owner'}, other)).isError, true);
+  assert.equal((await call('query_database', {sql:'SELECT 1'})).isError, true);
+  assert.equal((await call('difficult_attempts', {limit:21})).isError, true);
+  assert.equal(JSON.parse((await call('practice_summary', {}, other)).content[0].text).attempts, 0);
 });
 
 test('post-cutover export can be restored as legacy data in a separate account', async t => {

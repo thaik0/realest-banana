@@ -48,7 +48,7 @@ for(const [name,field,refresh] of [['tag','tags',tagSuggestions],['technique','t
 }
 $('#category').addEventListener('change',tagSuggestions)
 function listText(items){return items?.length?items.join(', ')+', ':''}
-function openForm(p=null,a=null){$('#attemptForm').reset();$('#level').value=p?.level||'';$('#attempt-id').value=a?.id||'';$('#form-title').textContent=a?'Edit attempt':'Log an attempt';$('#url').value=p?.url||'';$('#title').value=p?.title||'';$('#category').value=p?.category||'';$('#difficulty').value=p?.difficulty||'';$('#tags').value=listText(displayTags(p));$('#companies').value=listText(p?.companies);$('#techniques').value=listText(p?.techniques);$('#recognition').value=a?.recognition||'';techniqueSuggestions();companySuggestions();$('#note').value=a?.note||'';$('#statement').value=p?.statement||'';$('#statement-fields').open=Boolean(p?.statement);if(a)$(`input[name="result"][value="${a.result}"]`).checked=true;tagSuggestions();$('#formDialog').showModal()}
+function openForm(p=null,a=null){$('#attemptForm').reset();$('#capture-status').textContent='';$('#use-captured-prompt').hidden=true;$('#level').value=p?.level||'';$('#attempt-id').value=a?.id||'';$('#form-title').textContent=a?'Edit attempt':'Log an attempt';$('#url').value=p?.url||'';$('#title').value=p?.title||'';$('#category').value=p?.category||'';$('#difficulty').value=p?.difficulty||'';$('#tags').value=listText(displayTags(p));$('#companies').value=listText(p?.companies);$('#techniques').value=listText(p?.techniques);$('#recognition').value=a?.recognition||'';$('#assistance').value=a?.diagnostics?.assistance||'';for(const input of $$('[name=error-code]'))input.checked=a?.diagnostics?.errors?.includes(input.value)||false;techniqueSuggestions();companySuggestions();$('#note').value=a?.note||'';$('#statement').value=p?.statement||'';$('#statement-fields').open=Boolean(p?.statement);if(a)$(`input[name="result"][value="${a.result}"]`).checked=true;tagSuggestions();$('#formDialog').showModal()}
 function badge(result){return `<span class="pill ${esc(result)}">${esc(labels[result])}</span>`}function empty(title,text){return `<div class="empty"><strong>${title}</strong>${text}</div>`}
 function render(){const as=data.attempts, solved=as.filter(success), unique=new Set(solved.map(a=>a.problemId)), revisit=data.problems.filter(p=>{let a=attempts(p)[0];return a&&a.result!=='confident'});$('#nav-count').textContent=data.problems.length;$('#today').textContent=new Date().toLocaleDateString(undefined,{weekday:'long',month:'short',day:'numeric'});$('#stats').innerHTML=[['Total solves',solved.length,'All successful attempts','↗'],['Unique solved',unique.size,'Problems solved at least once','◇'],['Total attempts',as.length,'Successful and unsuccessful','◷'],['To revisit',revisit.length,'Latest attempt needs work','↻']].map(x=>`<div class="stat"><div class="stat-top">${x[0]}<span class="stat-icon">${x[3]}</span></div><strong>${x[1]}</strong><small>${x[2]}</small></div>`).join('');renderHeat();renderZetamac();renderRecent();renderCategories();renderLibrary();renderReview()}
 function classification(a){if(!success(a))return 'Unsuccessful attempt';let previous=data.attempts.some(x=>x.problemId===a.problemId&&success(x)&&(new Date(x.date)<new Date(a.date)||(x.date===a.date&&x.id<a.id)));return previous?'Re-solve':'First solve'}
@@ -136,21 +136,25 @@ $('#attemptForm').addEventListener('submit',async event=>{
       tags:existing&&JSON.stringify(displayTags(existing))===JSON.stringify(readList('tags'))?existing.tags:readList('tags'),companies:readList('companies'),techniques:readList('techniques')
     };
     const statement=$('#statement').value.trim();
-    if(statement!==(existing?.statement??'')){
-      const selected=wasQuickSave && selectedCapture?.url===url && selectedCapture?.text===statement;
+    const matchesCapture=wasQuickSave && selectedCapture?.url===url && selectedCapture?.text===statement;
+    const automatic=matchesCapture && selectedCapture.method==='quantguide-prompt-v1' && $('#use-captured-prompt').hidden;
+    const selected=matchesCapture && selectedCapture.method!=='quantguide-prompt-v1';
+    if(statement!==(existing?.statement??'') || (automatic && existing?.statementCapture?.method!=='quantguide-prompt-v1')){
       question.statement=statement;
       question.statementCapture={
-        method:selected?'selected-text':'manual-paste',
-        provenance:selected?'observed-selection':'user-reported',
-        format:'plain-text',
+        method:automatic?'quantguide-prompt-v1':selected?'selected-text':'manual-paste',
+        provenance:automatic?'observed-prompt':selected?'observed-selection':'user-reported',
+        format:automatic?'text-with-latex':'plain-text',
         capturedAt:new Date().toISOString()
       };
     }
+    const errors=$$('[name=error-code]:checked').map(input=>input.value);
     const recorded={
       ...(attempt??{id:uid(),problemId:question.id,date:new Date().toISOString(),
         activeTimeMs:null,observedHint:null,observedSolution:null,observedCorrectness:null}),
       result:$('input[name="result"]:checked').value,note:$('#note').value.trim(),
-      recognition:$('#recognition').value,outcomeProvenance:'user-reported'
+      recognition:$('#recognition').value,outcomeProvenance:'user-reported',
+      diagnostics:{errors:errors.length?errors:null,assistance:$('#assistance').value||null,provenance:'user-reported'}
     };
     data={...data,
       problems:existing?data.problems.map(row=>row.id===question.id?question:row):[...data.problems,question],
@@ -206,7 +210,66 @@ function questionAdapters(){
     {source:'quantprof', hostname:'quantprof.org', path:/^\/problems\/([A-Za-z0-9_-]+)\/?$/}
   ]
 }
-function saveSourceQuestion(base,normalize,adapters){
+function extractQuantGuidePrompt(doc, key, normalize, getStyle){
+  const selected=doc.querySelectorAll('[role="tab"][aria-selected="true"]')
+  if(selected.length!==1 || normalize(selected[0].textContent)!=='prompt')return ''
+  const tab=selected[0]
+  const panel=doc.getElementById(tab.getAttribute('aria-controls'))
+  const list=tab.closest('[role="tablist"]')
+  if(!tab.id || !panel || !list?.parentElement.contains(panel) || panel.getAttribute('role')!=='tabpanel' ||
+      panel.getAttribute('aria-labelledby')!==tab.id)return ''
+  const excluded='[hidden], [aria-hidden="true"], [inert], nav, aside, footer, script, style, template, form, button, input, details, [data-hint], [data-solution], [data-explanation], [data-answer-feedback], [data-correct-answer], [data-correct], [data-answer-key], .hint, .solution'
+  const visible=node=>!node.closest(excluded) && node.getClientRects().length>0 &&
+    !['hidden','collapse'].includes(getStyle(node).visibility)
+  // Only trust the title row owned by this tab list, never the browser title.
+  const titleRow=list.nextElementSibling
+  const titles=titleRow?.querySelectorAll('.text-xl, h1, h2, [role="heading"]')
+  if(!key || !titles || [...titles].filter(node=>visible(node) && normalize(node.innerText)===key).length!==1 ||
+      titleRow.contains(panel) || !visible(panel))return ''
+  const statements=[...panel.querySelectorAll('.mb-8 > .__Latex__, [data-question-statement]')].filter(visible)
+  if(statements.length!==1)return ''
+  const statement=statements[0]
+  const choices=[...panel.querySelectorAll('[data-answer-choices], [role="radiogroup"][aria-label]')]
+    .filter(node=>!statement.contains(node) && visible(node) &&
+      (node.hasAttribute('data-answer-choices') || /^(answer )?(choices|options)$/i.test(node.getAttribute('aria-label')?.trim())))
+  const graded='[aria-checked="true"], [aria-selected="true"], [checked], [data-correct], [data-correct-answer], [data-answer-key], [data-answer-feedback]'
+  if(choices.length>1 || [statement, ...choices].some(node=>node.querySelector(graded)))return ''
+  const forbidden=/^(?:(?:show|hide|view|reveal)\s+)?(?:hints?(?:\s+\d+)?|solutions?|explanations?|answer\s*key|correct\s+answers?|related\s+questions|discussion)(?:\s*[:.\-–—]|\s*$)/i
+  let unsafe=false
+  function serialize(node){
+    if(node.nodeType===3)return node.nodeValue.replace(/\r\n?/g,'\n').replace(/[\t ]+/g,' ')
+    if(node.nodeType!==1 || node.matches(excluded))return ''
+    const tag=node.localName
+    const style=getStyle(node)
+    if(style.display==='none' || ['hidden','collapse'].includes(style.visibility))return ''
+    if(node.matches('.katex, mjx-container, math')){
+      const tex=node.querySelector('annotation[encoding="application/x-tex"]')?.textContent.trim() || node.getAttribute('data-tex')
+      if(!tex){unsafe=true;return ''}
+      const display=node.closest('.katex-display, mjx-container[display="true"], math[display="block"]')
+      return display?'\n\\['+tex+'\\]\n':'\\('+tex+'\\)'
+    }
+    if(tag==='br')return '\n'
+    if(['img','svg','canvas','iframe'].includes(tag)){unsafe=true;return ''}
+    const inner=[...node.childNodes].map(serialize).join('')
+    if(tag==='sup' || tag==='sub')return (tag==='sup'?'^':'_')+'{'+inner.trim()+'}'
+    if(tag==='li' || node.getAttribute('role')==='radio'){
+      const parent=node.parentElement
+      const marker=parent.localName==='ol'?(Number(parent.getAttribute('start')||1)+[...parent.children].indexOf(node))+'. ':'- '
+      return '\n'+marker+inner.trim()+'\n'
+    }
+    if(tag==='th' || tag==='td')return inner.trim()+'\t'
+    if(tag==='tr')return '\n'+inner.trimEnd()+'\n'
+    if(['p','div','section','blockquote','ul','ol','table','h2','h3','h4'].includes(tag))return '\n'+inner+'\n'
+    return inner
+  }
+  const prompt=serialize(statement)
+  const options=choices[0]?serialize(choices[0]):''
+  const result=(prompt+(options.trim()?'\n\nAnswer choices\n'+options:''))
+    .split('\n').map(line=>line.trim()).join('\n').replace(/\n{3,}/g,'\n\n').trim()
+  if(unsafe || !prompt.trim() || result.split('\n').some(line=>forbidden.test(line.trim().replace(/^(?:[-*]|\d+\.) /,''))))return ''
+  return result
+}
+function saveSourceQuestion(base,normalize,adapters,extractPrompt){
   const host=location.hostname.toLowerCase().replace(/^www\./,'')
   const adapter=adapters.find(source=>source.hostname===host && source.path.test(location.pathname))
   if(!adapter){
@@ -284,17 +347,36 @@ function saveSourceQuestion(base,normalize,adapters){
     const encoded=encodeURIComponent(text)
     if(!insideExcluded&&!fragment.querySelector(excluded)&&encoded.length<=3500)url.hash='selection='+encoded
   }
+  if(!quantprof && !url.hash && typeof window.getComputedStyle==='function'){
+    try{
+      const prompt=extractPrompt(document,key,normalize,window.getComputedStyle.bind(window))
+      const encoded=encodeURIComponent(prompt)
+      if(prompt && encoded.length<=12000)url.hash='prompt-v1='+encoded
+      else url.searchParams.set('capture','manual')
+    }catch{url.searchParams.set('capture','manual')}
+  }
   window.open(url.toString(),'_blank','noopener')
 }
 const base=location.origin+location.pathname
-$('#bookmarklet').href='javascript:'+encodeURIComponent(`(${saveSourceQuestion.toString()})(${JSON.stringify(base)},${normalizeQuestionTitle.toString()},(${questionAdapters.toString()})())`)
+$('#bookmarklet').href='javascript:'+encodeURIComponent(`(${saveSourceQuestion.toString()})(${JSON.stringify(base)},${normalizeQuestionTitle.toString()},(${questionAdapters.toString()})(),(${extractQuantGuidePrompt.toString()}))`)
 const draftKey='quick-save-draft:'+document.querySelector('meta[name=tracker-account]').content
 let selectedCapture=null
-const fields=['url','title','level','category','difficulty','tags','techniques','companies','recognition','note','statement']
+const fields=['url','title','level','category','difficulty','tags','techniques','companies','recognition','note','statement','assistance']
 const dialog=$('#formDialog')
+const autoPromptStatus='Review the captured prompt before saving. Private tutors can retrieve this saved prompt.'
+$('#use-captured-prompt').onclick=()=>{
+  if(selectedCapture?.method!=='quantguide-prompt-v1')return
+  $('#statement').value=selectedCapture.text
+  $('#capture-status').textContent=autoPromptStatus
+  $('#use-captured-prompt').hidden=true
+  rememberDraft()
+}
 function rememberDraft(){
   if(!quickSaveWindow||!dialog.open)return
   const draft=Object.fromEntries(fields.map(id=>[id,$('#'+id).value]))
+  draft.offerCapturedPrompt=!$('#use-captured-prompt').hidden
+  draft.captureStatus=$('#capture-status').textContent
+  draft.errors=$$('[name=error-code]:checked').map(input=>input.value)
   draft.result=$('input[name=result]:checked')?.value
   draft.scroll=dialog.scrollTop
   draft.selectedCapture=selectedCapture
@@ -317,15 +399,30 @@ if(params.has('url')){
   let existing=findProblem(params.get('url'))
   let selected
   try{
+    const captureUrl=canonical(params.get('url'))
     const encoded=location.hash.slice(1)
     if(encoded.startsWith('selection=')&&encoded.length<=3510){
       const text=decodeURIComponent(encoded.slice('selection='.length)).trim()
-      if(text)selected={url:canonical(params.get('url')),text}
+      if(text)selected={url:captureUrl,text}
+    }else if(encoded.startsWith('prompt-v1=') && encoded.length<=12010 && sourceOf(captureUrl)==='quantguide'){
+      const text=decodeURIComponent(encoded.slice('prompt-v1='.length)).trim()
+      if(text)selected={url:captureUrl,text,method:'quantguide-prompt-v1'}
     }
   }catch{}
   selectedCapture=selected??null
-  openForm({...existing,statement:selected?.text??existing?.statement,url:params.get('url'),title:quickSaveTitle(params.get('url'),params.get('title'),existing?.title),category:existing?.category||params.get('category'),difficulty:existing?.difficulty||params.get('difficulty'),level:existing?.level||params.get('level')});window.history.replaceState({quickSave:true},'',location.pathname)
-rememberDraft()
+  const automatic=selected?.method==='quantguide-prompt-v1'
+  const offerReplacement=Boolean(automatic && existing?.statement)
+  openForm({...existing,statement:offerReplacement?existing.statement:selected?.text??existing?.statement,url:params.get('url'),title:quickSaveTitle(params.get('url'),params.get('title'),existing?.title),category:existing?.category||params.get('category'),difficulty:existing?.difficulty||params.get('difficulty'),level:existing?.level||params.get('level')})
+  window.history.replaceState({quickSave:true},'',location.pathname)
+  $('#use-captured-prompt').hidden=!offerReplacement
+  $('#capture-status').textContent=offerReplacement
+    ? 'Your saved statement is still in the editor. You can preview the new capture before replacing it.'
+    : automatic ? autoPromptStatus
+    : params.get('capture')==='manual' && !existing?.statement
+      ? 'Automatic capture was unavailable. Select the prompt on QuantGuide and run Quick Save again, or paste it here.'
+      : ''
+  if($('#capture-status').textContent)$('#statement-fields').open=true
+  rememberDraft()
 }else if(window.history.state?.quickSave){
   let draft
   try{draft=JSON.parse(sessionStorage.getItem(draftKey))}catch{}
@@ -334,7 +431,10 @@ rememberDraft()
     selectedCapture=draft.selectedCapture??null
     openForm()
     for(const id of fields)$('#'+id).value=draft[id]||''
-    $('#statement-fields').open=Boolean(draft.statement)
+    $('#use-captured-prompt').hidden=!draft.offerCapturedPrompt
+    $('#capture-status').textContent=draft.captureStatus||''
+    $('#statement-fields').open=Boolean(draft.statement||draft.captureStatus)
+    for(const input of $$('[name=error-code]'))input.checked=draft.errors?.includes(input.value)||false
     for(const radio of $$('input[name=result]'))radio.checked=radio.value===draft.result
     tagSuggestions();techniqueSuggestions();companySuggestions()
     dialog.scrollTop=draft.scroll||0
